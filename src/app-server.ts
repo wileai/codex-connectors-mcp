@@ -1,6 +1,6 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
-import { createInterface } from "node:readline";
 import { PublicError } from "./errors.js";
+import { onLines } from "./lines.js";
 
 /**
  * Minimal JSON-RPC client for `codex app-server --listen stdio://`.
@@ -142,9 +142,7 @@ export class AppServerClient {
 		this.child.stdin.on("error", () => {
 			// Reported through the exit handler.
 		});
-		createInterface({ input: this.child.stdout, crlfDelay: Number.POSITIVE_INFINITY }).on("line", (line) => {
-			this.handleLine(line);
-		});
+		onLines(this.child.stdout, (line) => this.handleLine(line));
 		const onGone = (reason: string) => {
 			if (this.exited) return;
 			this.exited = new PublicError(`Codex app-server ${reason}`);

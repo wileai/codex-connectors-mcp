@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { AppServerClient } from "../dist/app-server.js";
 import { AppApprovals } from "../dist/computer-permissions.js";
 import { ComputerBridge, ComputerOutcomeUnknownError } from "../dist/computer-bridge.js";
 import { CodexComputerUse, computerMode } from "../dist/computer-use.js";
@@ -75,4 +76,19 @@ test("missing/disabled runtime leaves the bridge usable and reports its status",
   await computer.close();
   const disabled = new CodexComputerUse("disabled");
   assert.match(disabled.status().reason, /disabled/); await disabled.close();
+});
+
+test("transports: raw U+2028/U+2029 inside a JSON message do not split it", async () => {
+  // Both are valid unescaped in JSON strings; a line reader that breaks on them drops the response.
+  const text = `before${String.fromCharCode(0x2028)}middle${String.fromCharCode(0x2029)}after`;
+  const reply = `const rl=require('node:readline').createInterface({input:process.stdin});rl.on('line',line=>{const x=JSON.parse(line);if(x.id!==undefined)process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:x.id,result:{text:${JSON.stringify(text)}}})+'\\n');});`;
+  const bridge = await ComputerBridge.start(process.execPath, ["-e", reply], process.env, async () => ({ action: "decline" }));
+  try { assert.equal((await bridge.request("tools/list", {}, 2_000)).text, text); }
+  finally { await bridge.close(); }
+  const dir = mkdtempSync(join(tmpdir(), "mcp-separator-fixture-"));
+  const command = join(dir, "codex");
+  writeFileSync(command, `#!/usr/bin/env node\n${reply}\n`); chmodSync(command, 0o755);
+  const client = await AppServerClient.start({ command });
+  try { assert.equal((await client.request("mcpServerStatus/list", {}, { timeoutMs: 2_000 })).text, text); }
+  finally { await client.close(); rmSync(dir, { recursive: true, force: true }); }
 });
