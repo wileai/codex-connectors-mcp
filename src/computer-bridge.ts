@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { createInterface } from "node:readline";
 import { PublicError } from "./errors.js";
+import { onLines } from "./lines.js";
 import type { ToolCallResult } from "./connectors.js";
 
 export type Elicitation = { mode?: string; message: string; requestedSchema?: { type?: string; properties?: Record<string, unknown> }; _meta?: Record<string, unknown> };
@@ -27,7 +27,7 @@ export class ComputerBridge {
     this.child.stdin.on("error", () => {});
     this.child.on("error", () => this.fail("Computer Use runtime could not start."));
     this.child.on("exit", () => this.fail("Computer Use runtime disconnected. An in-flight UI action may have completed; inspect the app before retrying."));
-    createInterface({ input: this.child.stdout }).on("line", (line) => {
+    onLines(this.child.stdout, (line) => {
       let message: Message;
       try { message = JSON.parse(line) as Message; } catch { return; }
       if (message.method && message.id !== undefined) { void this.answer(message); return; }
