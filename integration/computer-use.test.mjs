@@ -3,6 +3,8 @@ import { test } from "node:test";
 import { chmodSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
+import { onLines } from "../dist/lines.js";
 import { AppServerClient } from "../dist/app-server.js";
 import { AppApprovals } from "../dist/computer-permissions.js";
 import { ComputerBridge, ComputerOutcomeUnknownError } from "../dist/computer-bridge.js";
@@ -91,4 +93,27 @@ test("transports: raw U+2028/U+2029 inside a JSON message do not split it", asyn
   const client = await AppServerClient.start({ command });
   try { assert.equal((await client.request("mcpServerStatus/list", {}, { timeoutMs: 2_000 })).text, text); }
   finally { await client.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("line splitting: chunk boundaries, multi-byte characters, CRLF, blank and unterminated lines", async () => {
+  const sep = String.fromCharCode(0x2028);
+  const expected = ["first", `sp${sep}lit €😀 line`, "", "crlf", "two", "three", "unterminated"];
+  const bytes = Buffer.from(`first\nsp${sep}lit €😀 line\n\ncrlf\r\ntwo\nthree\nunterminated`);
+  for (const size of [1, 2, 3, 7, bytes.length]) {
+    const stream = new PassThrough(), lines = [];
+    onLines(stream, (line) => lines.push(line));
+    const done = new Promise((resolve) => stream.on("end", resolve));
+    for (let offset = 0; offset < bytes.length; offset += size) stream.write(bytes.subarray(offset, offset + size));
+    stream.end(); await done;
+    assert.deepEqual(lines, expected, `chunk size ${size}`);
+  }
+  // A large single line arriving in small chunks must stay linear (was quadratic: seconds, not milliseconds).
+  const stream = new PassThrough(), lines = [];
+  onLines(stream, (line) => lines.push(line));
+  const done = new Promise((resolve) => stream.on("end", resolve));
+  const piece = Buffer.from(`${sep}${"x".repeat(8189)}`), started = performance.now();
+  for (let index = 0; index < 1024; index++) stream.write(piece);
+  stream.end("\n"); await done;
+  assert.equal(lines.length, 1); assert.equal(lines[0].length, 1024 * 8190);
+  assert.ok(performance.now() - started < 2_000, "large multi-chunk line took too long");
 });

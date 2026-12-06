@@ -10,20 +10,36 @@ import type { Readable } from "node:stream";
  */
 export function onLines(stream: Readable, onLine: (line: string) => void): void {
 	const decoder = new StringDecoder("utf8");
-	let buffered = "";
+	// Fragments of the line still waiting for its LF. Joined once per line: appending to one string
+	// and rescanning it on every chunk is quadratic for a large message that spans many chunks.
+	let parts: string[] = [];
 	const emit = (line: string) => onLine(line.endsWith("\r") ? line.slice(0, -1) : line);
+	const flush = (tail: string) => {
+		let line = tail;
+		if (parts.length > 0) {
+			if (tail) parts.push(tail);
+			line = parts.join("");
+			parts = [];
+		}
+		emit(line);
+	};
 	stream.on("data", (chunk: Buffer | string) => {
-		buffered += typeof chunk === "string" ? chunk : decoder.write(chunk);
-		let start = 0;
-		for (let end = buffered.indexOf("\n", start); end !== -1; end = buffered.indexOf("\n", start)) {
-			emit(buffered.slice(start, end));
+		const text = typeof chunk === "string" ? chunk : decoder.write(chunk);
+		let end = text.indexOf("\n");
+		if (end === -1) {
+			if (text) parts.push(text);
+			return;
+		}
+		flush(text.slice(0, end));
+		let start = end + 1;
+		while ((end = text.indexOf("\n", start)) !== -1) {
+			emit(text.slice(start, end));
 			start = end + 1;
 		}
-		buffered = buffered.slice(start);
+		if (start < text.length) parts.push(text.slice(start));
 	});
 	stream.on("end", () => {
-		buffered += decoder.end();
-		if (buffered) emit(buffered);
-		buffered = "";
+		const tail = decoder.end();
+		if (parts.length > 0 || tail) flush(tail);
 	});
 }
