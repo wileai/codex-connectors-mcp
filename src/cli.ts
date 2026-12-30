@@ -40,11 +40,35 @@ HTTP binds to 127.0.0.1 only. Endpoint: /mcp. No model turns are run.`);
   if (mode !== "direct" && mode !== "compact") throw new PublicError("mode must be direct or compact");
   if (writes !== "ask" && writes !== "allow" && writes !== "deny") throw new PublicError("CODEX_CONNECTORS_WRITES must be ask, allow, or deny");
   const options: Options = { mode, writes, command: process.env.CODEX_CONNECTORS_CODEX, webSearch: searchMode(process.env.CODEX_CONNECTORS_WEB_SEARCH), computer: computerMode(process.env.CODEX_CONNECTORS_COMPUTER) };
-  let shutdown: () => Promise<void>;
+  let shutdown: (() => Promise<void>) | undefined;
+  let stopping = false;
+  const stop = (code = 0) => {
+    if (stopping) return;
+    stopping = true;
+    const force = setTimeout(() => process.exit(code), 6000).unref();
+    void Promise.resolve(shutdown?.()).then(
+      () => { clearTimeout(force); process.exit(code); },
+      () => { clearTimeout(force); process.exit(1); },
+    );
+  };
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+    process.on(signal, () => stop(0));
+  }
   if (transport === "stdio") {
     const bridge = createBridge(options);
-    await bridge.server.connect(new StdioServerTransport());
     shutdown = () => bridge.close();
+    await bridge.server.connect(new StdioServerTransport());
+    // StdioServerTransport does not observe stdin EOF or broken stdout, so an
+    // active child app-server would otherwise keep the event loop alive forever
+    // after the parent exits without sending SIGTERM.
+    const onStdioGone = () => stop(0);
+    process.stdin.once("end", onStdioGone);
+    process.stdin.once("close", onStdioGone);
+    process.stdout.once("close", onStdioGone);
+    process.stdout.on("error", (error: NodeJS.ErrnoException) => {
+      if (error.code === "EPIPE" || error.code === "ERR_STREAM_DESTROYED") onStdioGone();
+    });
+    if (process.stdin.readableEnded || process.stdin.destroyed) onStdioGone();
   } else {
     const port = Number(flags.get("--port") ?? 8787);
     if (!Number.isInteger(port) || port < 0 || port > 65535) throw new PublicError("Invalid port");
@@ -114,11 +138,5 @@ HTTP binds to 127.0.0.1 only. Endpoint: /mcp. No model turns are run.`);
       http.closeAllConnections();
     };
   }
-  let stopping = false;
-  for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => {
-    if (stopping) return;
-    stopping = true;
-    void shutdown().then(() => process.exit(0), () => process.exit(1));
-  });
 }
 main().catch((error) => { console.error(publicErrorMessage(error)); process.exitCode = 1; });
