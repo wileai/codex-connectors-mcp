@@ -23,7 +23,7 @@
     "start": "node dist/cli.js",
     "test": "npm run build && node --test --test-concurrency=1 integration/*.test.mjs",
     "prepack": "npm run build",
-    "test:offline": "npm run build && node --test --test-concurrency=1 integration/web-search.test.mjs integration/computer-use.test.mjs integration/builtin-mcp.test.mjs",
+    "test:offline": "npm run build && node --test --test-concurrency=1 integration/web-search.test.mjs integration/computer-use.test.mjs integration/builtin-mcp.test.mjs integration/stdio-shutdown.test.mjs",
     "test:package": "npm run build && node scripts/verify-package.mjs"
   },
   "dependencies": {
