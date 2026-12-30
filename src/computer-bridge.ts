@@ -21,8 +21,8 @@ export class ComputerBridge {
   private readonly exited: Promise<void>;
 
   private constructor(command: string, args: string[], env: NodeJS.ProcessEnv, private readonly onElicitation: (request: Elicitation) => Promise<ElicitationReply>) {
-    this.child = spawn(command, args, { env, stdio: ["pipe", "pipe", "pipe"] });
-    this.exited = new Promise((resolve) => this.child.once("close", resolve));
+    this.child = spawn(command, args, { env, stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32" });
+    this.exited = new Promise((resolve) => { this.child.once("close", resolve); this.child.once("error", resolve); });
     this.child.stderr.resume();
     this.child.stdin.on("error", () => {});
     this.child.on("error", () => this.fail("Computer Use runtime could not start."));
@@ -98,12 +98,18 @@ export class ComputerBridge {
     this.closing ??= this.stop();
     return this.closing;
   }
+  private signal(sig: NodeJS.Signals) {
+    if (process.platform !== "win32" && this.child.pid) {
+      try { process.kill(-this.child.pid, sig); return; } catch {}
+    }
+    this.child.kill(sig);
+  }
   private async stop() {
     this.fail("Computer Use stopped. Check the app before retrying any interrupted UI action.");
-    const term = setTimeout(() => this.child.kill("SIGTERM"), 300);
-    const kill = setTimeout(() => this.child.kill("SIGKILL"), 2000);
+    const term = setTimeout(() => this.signal("SIGTERM"), 300);
+    const kill = setTimeout(() => this.signal("SIGKILL"), 2000);
+    term.unref(); kill.unref();
     this.child.stdin.end();
-    await this.exited;
-    clearTimeout(term); clearTimeout(kill);
+    try { await this.exited; } finally { clearTimeout(term); clearTimeout(kill); }
   }
 }

@@ -55,6 +55,7 @@ export class AppServerClient {
 	private readonly onServerRequest: ServerRequestHandler | undefined;
 	private nextId = 0;
 	private exited: Error | undefined;
+	private closing: Promise<void> | undefined;
 	private readonly exitWaiters: Array<() => void> = [];
 
 	private constructor(child: ChildProcessWithoutNullStreams, onServerRequest: ServerRequestHandler | undefined) {
@@ -69,6 +70,7 @@ export class AppServerClient {
 			cwd: options.cwd,
 			env: options.env ?? process.env,
 			stdio: ["pipe", "pipe", "pipe"],
+			detached: process.platform !== "win32",
 		});
 		const client = new AppServerClient(child, options.onServerRequest);
 		client.attach();
@@ -125,15 +127,37 @@ export class AppServerClient {
 	}
 
 	/** Close stdin, then escalate to SIGTERM/SIGKILL if the server does not exit. */
-	async close(): Promise<void> {
-		if (this.exited) return;
+	close(): Promise<void> {
+		if (this.exited) return Promise.resolve();
+		this.closing ??= this.stop();
+		return this.closing;
+	}
+
+	private async stop(): Promise<void> {
 		const exited = new Promise<void>((resolve) => this.exitWaiters.push(resolve));
 		this.child.stdin.end();
-		const term = setTimeout(() => this.child.kill("SIGTERM"), 500);
-		const kill = setTimeout(() => this.child.kill("SIGKILL"), 3000);
-		await exited;
-		clearTimeout(term);
-		clearTimeout(kill);
+		const term = setTimeout(() => this.signal("SIGTERM"), 500);
+		const kill = setTimeout(() => this.signal("SIGKILL"), 3000);
+		term.unref();
+		kill.unref();
+		try {
+			await exited;
+		} finally {
+			clearTimeout(term);
+			clearTimeout(kill);
+		}
+	}
+
+	private signal(sig: NodeJS.Signals): void {
+		if (process.platform !== "win32" && this.child.pid) {
+			try {
+				process.kill(-this.child.pid, sig);
+				return;
+			} catch {
+				// Fall back to signaling the direct child if process-group signaling fails.
+			}
+		}
+		this.child.kill(sig);
 	}
 
 	private attach(): void {
